@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from tkinter.font import Font, nametofont
 from functools import partial, cached_property
 from datetime import datetime, timedelta, timezone
-from tkinter import Tk, ttk, StringVar, DoubleVar, IntVar
+from tkinter import Tk, ttk, StringVar, DoubleVar, IntVar, filedialog
 from typing import Any, Union, Tuple, TypedDict, NoReturn, Generic, TYPE_CHECKING
 
 import pystray
@@ -35,6 +35,7 @@ if sys.platform == "darwin":
 
 from translate import _
 from cache import ImageCache
+from kick import KickClient, KickError, KickReward, KickCampaign, import_cookies_file
 from exceptions import MinerException, ExitRequest
 from utils import resource_path, set_root_icon, webopen, task_wrapper, Game, _T
 from constants import (
@@ -2087,6 +2088,213 @@ class SettingsPanel:
             self.update_excluded_choices()
 
 
+class KickTab:
+    """
+    Experimental Kick.com drops tab: shows campaigns and rewards, allows importing the session
+    cookies and claiming finished rewards. It makes NO network requests until the user
+    presses "Refresh" or "Claim selected".
+    """
+    def __init__(self, manager: GUIManager, master: ttk.Widget):
+        self._manager = manager
+        proxy = str(manager._twitch.settings.proxy)
+        self._client = KickClient(proxy=proxy or None)
+        self._busy: bool = False
+        self._task: asyncio.Task[None] | None = None
+        self._rewards: dict[str, KickReward] = {}
+        self._status = StringVar()
+        master.columnconfigure(0, weight=1)
+        master.rowconfigure(2, weight=1)
+        ttk.Label(
+            master, text=_("gui", "kick", "experimental"), wraplength=560, justify="left"
+        ).grid(column=0, row=0, sticky="w", pady=(0, 6))
+        # buttons + status
+        bar = ttk.Frame(master)
+        bar.grid(column=0, row=1, sticky="ew", pady=(0, 6))
+        bar.columnconfigure(3, weight=1)
+        self._import_button = ttk.Button(
+            bar, text=_("gui", "kick", "import_cookies"), command=self._on_import
+        )
+        self._import_button.grid(column=0, row=0, padx=(0, 4))
+        self._refresh_button = ttk.Button(
+            bar, text=_("gui", "kick", "refresh"), command=self.refresh
+        )
+        self._refresh_button.grid(column=1, row=0, padx=(0, 4))
+        self._claim_button = ttk.Button(
+            bar, text=_("gui", "kick", "claim"), command=self._on_claim, state="disabled"
+        )
+        self._claim_button.grid(column=2, row=0, padx=(0, 8))
+        self._status_label = ttk.Label(bar, textvariable=self._status)
+        self._status_label.grid(column=3, row=0, sticky="w")
+        # tree
+        frame = ttk.Frame(master)
+        frame.grid(column=0, row=2, sticky="nsew")
+        frame.columnconfigure(0, weight=1)
+        frame.rowconfigure(0, weight=1)
+        self._tree = ttk.Treeview(
+            frame, columns=("game", "progress", "status"), selectmode="browse"
+        )
+        self._tree.heading("#0", text=_("gui", "kick", "col_campaign"))
+        self._tree.heading("game", text=_("gui", "kick", "col_game"))
+        self._tree.heading("progress", text=_("gui", "kick", "col_progress"))
+        self._tree.heading("status", text=_("gui", "kick", "col_status"))
+        self._tree.column("#0", width=240, stretch=True)
+        self._tree.column("game", width=100, stretch=False)
+        self._tree.column("progress", width=110, stretch=False, anchor="center")
+        self._tree.column("status", width=130, stretch=False)
+        self._tree.tag_configure("ready", foreground="green")
+        self._tree.tag_configure("muted", foreground="#888888")
+        yscroll = ttk.Scrollbar(frame, orient="vertical", command=self._tree.yview)
+        self._tree.configure(yscrollcommand=yscroll.set)
+        self._tree.grid(column=0, row=0, sticky="nsew")
+        yscroll.grid(column=1, row=0, sticky="ns")
+        self._tree.bind("<<TreeviewSelect>>", lambda e: self._update_buttons())
+        # initial status - purely local checks, no network
+        self._show_setup_status()
+
+    # --- status helpers ---------------------------------------------------------------------
+    def _set_status(self, text: str, style: str = "TLabel") -> None:
+        self._status.set(text)
+        self._status_label.configure(style=style)
+
+    def _show_setup_status(self) -> bool:
+        """Returns True if the client is ready to make requests."""
+        if not self._client.has_cookies:
+            self._set_status(_("gui", "kick", "status_no_cookies"), "yellow.TLabel")
+            return False
+        if not self._client.has_endpoint_config:
+            self._set_status(_("gui", "kick", "status_no_endpoints"), "yellow.TLabel")
+            return False
+        return True
+
+    def _selected_reward(self) -> KickReward | None:
+        selection = self._tree.selection()
+        return self._rewards.get(selection[0]) if selection else None
+
+    def _update_buttons(self) -> None:
+        idle = "disabled" if self._busy else "normal"
+        self._import_button.configure(state=idle)
+        self._refresh_button.configure(state=idle)
+        reward = self._selected_reward()
+        can_claim = not self._busy and reward is not None and reward.can_claim
+        self._claim_button.configure(state="normal" if can_claim else "disabled")
+
+    def _set_busy(self, busy: bool) -> None:
+        self._busy = busy
+        self._update_buttons()
+
+    # --- actions ----------------------------------------------------------------------------
+    def _on_import(self) -> None:
+        path = filedialog.askopenfilename(
+            title=_("gui", "kick", "cookies_dialog_title"),
+            filetypes=[
+                (_("gui", "kick", "cookies_filetype"), "*.txt"),
+                ("*", "*.*"),
+            ],
+        )
+        if not path:
+            return
+        try:
+            count = import_cookies_file(Path(path))
+        except KickError as exc:
+            self._set_status(_("gui", "kick", "status_error").format(error=exc), "red.TLabel")
+            return
+        self._manager.print(_("gui", "kick", "cookies_imported").format(count=count))
+        self.refresh()
+
+    def refresh(self) -> None:
+        if self._busy:
+            return
+        self._task = asyncio.create_task(self._refresh())
+
+    async def _refresh(self) -> None:
+        self._client.reload()
+        if not self._show_setup_status():
+            return
+        self._set_busy(True)
+        self._set_status(_("gui", "kick", "status_loading"))
+        try:
+            campaigns = await self._client.fetch_campaigns()
+        except KickError as exc:
+            self._set_status(_("gui", "kick", "status_error").format(error=exc), "red.TLabel")
+            return
+        finally:
+            self._set_busy(False)
+        self._populate(campaigns)
+        self._set_status(
+            _("gui", "kick", "status_loaded").format(count=len(campaigns)), "green.TLabel"
+        )
+
+    def _on_claim(self) -> None:
+        reward = self._selected_reward()
+        if self._busy or reward is None or not reward.can_claim:
+            return
+        self._task = asyncio.create_task(self._claim(reward))
+
+    async def _claim(self, reward: KickReward) -> None:
+        self._set_busy(True)
+        try:
+            success = await self._client.claim(reward)
+            error = ""
+        except KickError as exc:
+            success, error = False, str(exc)
+        finally:
+            self._set_busy(False)
+        if success:
+            self._manager.print(_("gui", "kick", "claim_ok").format(reward=reward.name))
+            self.refresh()
+        else:
+            message = _("gui", "kick", "claim_failed").format(error=error or "?")
+            self._set_status(message, "red.TLabel")
+            self._manager.print(message)
+
+    # --- display ----------------------------------------------------------------------------
+    def _campaign_state(self, campaign: KickCampaign) -> str:
+        if campaign.expired:
+            return _("gui", "kick", "state_expired")
+        if campaign.upcoming:
+            return _("gui", "kick", "state_upcoming")
+        return _("gui", "kick", "state_active")
+
+    def _reward_state(self, reward: KickReward) -> tuple[str, tuple[str, ...]]:
+        if reward.claimed:
+            return _("gui", "kick", "state_claimed"), ("muted",)
+        if reward.can_claim:
+            return _("gui", "kick", "state_ready"), ("ready",)
+        return _("gui", "kick", "state_progress"), ()
+
+    def _populate(self, campaigns: list[KickCampaign]) -> None:
+        self._tree.delete(*self._tree.get_children())
+        self._rewards.clear()
+        for ci, campaign in enumerate(campaigns):
+            parent = f"c{ci}"
+            self._tree.insert(
+                "",
+                "end",
+                iid=parent,
+                text=campaign.name,
+                values=(campaign.game, "", self._campaign_state(campaign)),
+                tags=("muted",) if campaign.expired else (),
+                open=campaign.active,
+            )
+            for ri, reward in enumerate(campaign.rewards):
+                iid = f"c{ci}r{ri}"
+                state, tags = self._reward_state(reward)
+                if reward.required_minutes > 0:
+                    progress = f"{reward.current_minutes}/{reward.required_minutes} min"
+                else:
+                    progress = ""
+                self._tree.insert(
+                    parent,
+                    "end",
+                    iid=iid,
+                    text=reward.name,
+                    values=("", progress, state),
+                    tags=tags,
+                )
+                self._rewards[iid] = reward
+        self._update_buttons()
+
+
 class HelpTab:
     WIDTH = 800
 
@@ -2278,6 +2486,11 @@ class GUIManager:
         inv_frame = ttk.Frame(root_frame, padding=8)
         self.inv = InventoryOverview(self, inv_frame)
         self.tabs.add_tab(inv_frame, name=_("gui", "tabs", "inventory"))
+        # Kick tab (experimental)
+        # NOTE: the Inventory tab must stay at index 1 - some code relies on it
+        kick_frame = ttk.Frame(root_frame, padding=8)
+        self.kick = KickTab(self, kick_frame)
+        self.tabs.add_tab(kick_frame, name=_("gui", "tabs", "kick"))
         # Settings tab
         settings_frame = ttk.Frame(root_frame, padding=8)
         self.settings = SettingsPanel(self, settings_frame)

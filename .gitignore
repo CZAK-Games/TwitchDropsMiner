@@ -18,6 +18,9 @@ log.txt
 /lock.file
 settings.json
 /lang/English.json
+# Kick session cookies and endpoints (secrets - never commit)
+/kick_cookies.txt
+/kick_endpoints.json
 # AppImage
 /AppDir
 /appimage-builder

@@ -62,8 +62,37 @@ class GUIStatus(TypedDict):
 class GUITabs(TypedDict):
     main: str
     inventory: str
+    kick: str
     settings: str
     help: str
+
+
+class GUIKick(TypedDict):
+    experimental: str
+    import_cookies: str
+    cookies_dialog_title: str
+    cookies_filetype: str
+    refresh: str
+    claim: str
+    col_campaign: str
+    col_game: str
+    col_reward: str
+    col_progress: str
+    col_status: str
+    state_claimed: str
+    state_ready: str
+    state_progress: str
+    state_active: str
+    state_upcoming: str
+    state_expired: str
+    status_no_cookies: str
+    status_no_endpoints: str
+    status_loading: str
+    status_loaded: str
+    status_error: str
+    cookies_imported: str
+    claim_ok: str
+    claim_failed: str
 
 
 class GUITray(TypedDict):
@@ -216,6 +245,7 @@ class GUIMessages(TypedDict):
     output: str
     status: GUIStatus
     tabs: GUITabs
+    kick: GUIKick
     tray: GUITray
     login: GUILoginForm
     websocket: GUIWebsocket
@@ -294,8 +324,41 @@ default_translation: Translation = {
         "tabs": {
             "main": "Main",
             "inventory": "Inventory",
+            "kick": "Kick",
             "settings": "Settings",
             "help": "Help",
+        },
+        "kick": {
+            "experimental": (
+                "Experimental: Kick drops use unofficial endpoints "
+                "and need to be configured first (see kick_endpoints.example.json)."
+            ),
+            "import_cookies": "Import cookies...",
+            "cookies_dialog_title": "Select the exported kick.com cookies file",
+            "cookies_filetype": "Cookies (Netscape format)",
+            "refresh": "Refresh",
+            "claim": "Claim selected",
+            "col_campaign": "Campaign / Reward",
+            "col_game": "Game",
+            "col_reward": "Reward",
+            "col_progress": "Progress",
+            "col_status": "Status",
+            "state_claimed": "Claimed",
+            "state_ready": "Ready to claim",
+            "state_progress": "In progress",
+            "state_active": "Active",
+            "state_upcoming": "Upcoming",
+            "state_expired": "Expired",
+            "status_no_cookies": "No Kick cookies yet - use \"Import cookies...\".",
+            "status_no_endpoints": (
+                "Kick endpoints are not configured - create kick_endpoints.json."
+            ),
+            "status_loading": "Loading Kick campaigns...",
+            "status_loaded": "Loaded {count} campaign(s).",
+            "status_error": "Kick error: {error}",
+            "cookies_imported": "Imported {count} kick.com cookies.",
+            "claim_ok": "Claimed: {reward}",
+            "claim_failed": "Claim failed: {error}",
         },
         "tray": {
             "notification_title": "Mined Drop",
