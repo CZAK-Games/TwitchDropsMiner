@@ -7,7 +7,7 @@ here: they are read from ``kick_endpoints.json`` (next to the application), so t
 without touching the code whenever Kick changes something. See ``kick_endpoints.example.json``.
 
 Authentication uses the cookies exported from a logged-in browser session
-(Netscape ``cookies.txt`` format) and saved as ``kick_cookies.txt``.
+(Netscape ``cookies.txt`` or a JSON export) and saved as ``kick_cookies.txt``.
 
 Security notes:
 - Cookie values are never logged.
@@ -141,10 +141,42 @@ def parse_netscape_cookies(text: str) -> dict[str, str]:
     return cookies
 
 
+def parse_json_cookies(text: str) -> dict[str, str]:
+    """
+    Parses a JSON cookies export (a list of objects with "domain", "name" and "value", as
+    produced by e.g. the Cookie-Editor extension), keeping only kick.com cookies.
+    """
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        return {}
+    if isinstance(data, dict):
+        data = data.get("cookies")
+    if not isinstance(data, list):
+        return {}
+    cookies: dict[str, str] = {}
+    for item in data:
+        if not isinstance(item, dict):
+            continue
+        domain, name, value = item.get("domain"), item.get("name"), item.get("value")
+        if not (isinstance(domain, str) and isinstance(name, str) and isinstance(value, str)):
+            continue
+        if _host_is_kick(domain.lstrip(".")):
+            cookies[name] = value
+    return cookies
+
+
+def parse_cookies(text: str) -> dict[str, str]:
+    """Detects the cookies export format (JSON or Netscape cookies.txt) and parses it."""
+    if text.lstrip().startswith(("[", "{")):
+        return parse_json_cookies(text)
+    return parse_netscape_cookies(text)
+
+
 def load_cookies(path: Path = KICK_COOKIES_PATH) -> dict[str, str]:
     if not path.exists():
         return {}
-    return parse_netscape_cookies(path.read_text(encoding="utf8", errors="replace"))
+    return parse_cookies(path.read_text(encoding="utf8", errors="replace"))
 
 
 def import_cookies_file(source: Path, destination: Path = KICK_COOKIES_PATH) -> int:
@@ -156,11 +188,11 @@ def import_cookies_file(source: Path, destination: Path = KICK_COOKIES_PATH) -> 
         text = Path(source).read_text(encoding="utf8", errors="replace")
     except OSError as exc:
         raise KickError(f"Cannot read the cookies file: {exc.strerror or exc}") from None
-    cookies = parse_netscape_cookies(text)
+    cookies = parse_cookies(text)
     if not cookies:
         raise KickError(
             "No kick.com cookies found. Export the cookies from a browser where you're logged "
-            "in to kick.com, in the Netscape cookies.txt format."
+            "in to kick.com, in the Netscape cookies.txt or the JSON format."
         )
     if Path(source).resolve() != Path(destination).resolve():
         shutil.copyfile(source, destination)

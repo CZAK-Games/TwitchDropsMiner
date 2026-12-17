@@ -54,7 +54,7 @@
             "experimental": "Eksperymentalne: dropy Kick korzystają z nieoficjalnych endpointów i wymagają wcześniejszej konfiguracji (zobacz kick_endpoints.example.json).",
             "import_cookies": "Importuj cookies...",
             "cookies_dialog_title": "Wybierz wyeksportowany plik cookies z kick.com",
-            "cookies_filetype": "Cookies (format Netscape)",
+            "cookies_filetype": "Cookies (Netscape lub JSON)",
             "refresh": "Odśwież",
             "claim": "Odbierz zaznaczony",
             "col_campaign": "Kampania / Nagroda",

@@ -2187,7 +2187,7 @@ class KickTab:
         path = filedialog.askopenfilename(
             title=_("gui", "kick", "cookies_dialog_title"),
             filetypes=[
-                (_("gui", "kick", "cookies_filetype"), "*.txt"),
+                (_("gui", "kick", "cookies_filetype"), ("*.txt", "*.json")),
                 ("*", "*.*"),
             ],
         )

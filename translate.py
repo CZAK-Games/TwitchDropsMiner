@@ -335,7 +335,7 @@ default_translation: Translation = {
             ),
             "import_cookies": "Import cookies...",
             "cookies_dialog_title": "Select the exported kick.com cookies file",
-            "cookies_filetype": "Cookies (Netscape format)",
+            "cookies_filetype": "Cookies (Netscape or JSON)",
             "refresh": "Refresh",
             "claim": "Claim selected",
             "col_campaign": "Campaign / Reward",
