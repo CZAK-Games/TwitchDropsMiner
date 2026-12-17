@@ -84,6 +84,9 @@ class GUIKick(TypedDict):
     state_progress: str
     state_active: str
     state_upcoming: str
+    state_not_linked: str
+    show_expired: str
+    status_none_active: str
     state_expired: str
     status_no_cookies: str
     status_no_endpoints: str
@@ -348,6 +351,9 @@ default_translation: Translation = {
             "state_progress": "In progress",
             "state_active": "Active",
             "state_upcoming": "Upcoming",
+            "state_not_linked": "Account not linked",
+            "show_expired": "Show expired",
+            "status_none_active": "No active campaigns ({count} expired).",
             "state_expired": "Expired",
             "status_no_cookies": "No Kick cookies yet - use \"Import cookies...\".",
             "status_no_endpoints": (

@@ -2,9 +2,17 @@
 Kick.com drops client (experimental).
 
 Kick has no public viewer-facing drops API - the official one is meant for campaign
-organizers only. This client therefore talks to *unofficial* endpoints, which are NOT hardcoded
-here: they are read from ``kick_endpoints.json`` (next to the application), so they can be fixed
-without touching the code whenever Kick changes something. See ``kick_endpoints.example.json``.
+organizers only. This client therefore talks to the *unofficial* endpoints that the kick.com web
+client itself uses. The defaults below were captured from the real web client; they can be
+overridden (or extended) with ``kick_endpoints.json`` next to the application, so a change on
+Kick's side can be fixed without touching the code. See ``kick_endpoints.example.json``.
+
+Known API (``https://web.kick.com/api/v1``, ``Authorization: Bearer <session_token cookie>``):
+- ``GET /drops/campaigns`` -> ``{"data": [campaign, ...]}`` (all campaigns, also the expired ones)
+- ``GET /drops/progress``  -> the same campaigns the user took part in, with ``progress_units``
+  (watched minutes in the campaign) and, per reward, ``claimed`` and ``progress`` (0..1)
+Rewards seem to be granted automatically (``claimed`` flips by itself, the publisher is notified
+with a webhook), so there is no "claim" endpoint by default.
 
 Authentication uses the cookies exported from a logged-in browser session
 (Netscape ``cookies.txt`` or a JSON export) and saved as ``kick_cookies.txt``.
@@ -13,9 +21,6 @@ Security notes:
 - Cookie values are never logged.
 - Requests are only ever sent to ``https://kick.com`` and its subdomains, so a faulty endpoint
   entry can't leak the session to a third-party host.
-
-NOTE: The field names used by the response parsers are PROVISIONAL. They match several common
-naming styles (snake_case / camelCase), but must be verified against real responses.
 """
 from __future__ import annotations
 
@@ -43,7 +48,14 @@ USER_AGENT = (
     "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 )
 REQUEST_TIMEOUT = aiohttp.ClientTimeout(total=30)
-ENDPOINT_NAMES = ("campaigns", "claim")
+ENDPOINT_NAMES = ("campaigns", "progress", "claim")
+API_BASE = "https://web.kick.com/api/v1"
+DEFAULT_ENDPOINTS: dict[str, tuple[str, str]] = {
+    "campaigns": ("GET", f"{API_BASE}/drops/campaigns"),
+    "progress": ("GET", f"{API_BASE}/drops/progress"),
+}
+DEFAULT_HEADERS = {"x-app-platform": "web"}
+DEFAULT_BEARER_COOKIE = "session_token"
 
 
 class KickError(Exception):
@@ -90,12 +102,24 @@ class KickCampaign:
     id: str
     name: str
     game: str = ""
+    game_slug: str = ""
+    game_id: int = 0
+    status: str = ""
+    organization: str = ""
+    connect_url: str = ""
+    # is the user's game account linked to Kick ("user_app_connected"); None when unknown
+    connected: bool | None = None
+    # slugs of the channels the drops are limited to; empty = any channel in the category
+    channels: list[str] = field(default_factory=list)
+    progress_units: int = 0
     starts_at: datetime | None = None
     ends_at: datetime | None = None
     rewards: list[KickReward] = field(default_factory=list)
 
     @property
     def expired(self) -> bool:
+        if self.status.lower() == "expired":
+            return True
         return self.ends_at is not None and self.ends_at <= datetime.now(timezone.utc)
 
     @property
@@ -230,20 +254,35 @@ class KickEndpoints:
         return endpoint
 
     @classmethod
+    def defaults(cls) -> KickEndpoints:
+        return cls(
+            endpoints={
+                name: KickEndpoint(method=method, url=url)
+                for name, (method, url) in DEFAULT_ENDPOINTS.items()
+            },
+            headers=dict(DEFAULT_HEADERS),
+            bearer_cookie=DEFAULT_BEARER_COOKIE,
+        )
+
+    @classmethod
     def load(cls, path: Path = KICK_ENDPOINTS_PATH) -> KickEndpoints:
+        """The built-in defaults, overridden by the optional JSON file."""
+        result = cls.defaults()
         if not path.exists():
-            return cls()
+            return result
         try:
             data = json.loads(path.read_text(encoding="utf8"))
         except (OSError, json.JSONDecodeError) as exc:
             raise KickError(f"Cannot parse {path.name}: {exc}") from None
         if not isinstance(data, dict):
             raise KickError(f"{path.name} must contain a JSON object")
-        result = cls(
-            headers={str(k): str(v) for k, v in (data.get("headers") or {}).items()},
-            bearer_cookie=data.get("bearer_cookie") or None,
-        )
+        result.headers.update({str(k): str(v) for k, v in (data.get("headers") or {}).items()})
+        if "bearer_cookie" in data:
+            result.bearer_cookie = data["bearer_cookie"] or None
         for name in ENDPOINT_NAMES:
+            if name in data and not data[name]:
+                result.endpoints.pop(name, None)  # an empty entry disables the endpoint
+                continue
             entry = data.get(name)
             if not entry:
                 continue
@@ -265,7 +304,7 @@ class KickEndpoints:
 
 
 # ---------------------------------------------------------------------------------------------
-# Tolerant parsing (PROVISIONAL field names)
+# Parsing (tolerant of naming styles; campaigns/progress verified against the real API)
 # ---------------------------------------------------------------------------------------------
 
 def _fill(value: Any, placeholders: dict[str, str]) -> Any:
@@ -339,19 +378,34 @@ def _name_of(value: Any) -> str:
     return "" if value is None else str(value)
 
 
-def parse_reward(data: JsonType, campaign_id: str = "") -> KickReward:
+def parse_reward(
+    data: JsonType, campaign_id: str = "", campaign_units: int | None = None
+) -> KickReward:
+    """
+    ``campaign_units`` is the campaign-wide watched time (``progress_units``); it's used when
+    the reward itself carries no progress of its own.
+    """
     claimed_value = _pick(data, "claimed", "is_claimed", "claimed_at")
+    required = _as_int(
+        _pick(data, "required_minutes", "required_units", "watch_minutes", "minutes",
+              "required_watch_time")
+    )
+    current = _as_int(
+        _pick(data, "current_minutes", "progress_minutes", "watched_minutes",
+              "minutes_watched", "current_units")
+    )
+    if not current and required > 0:
+        fraction = _pick(data, "progress")  # a 0..1 fraction in the "progress" endpoint
+        if isinstance(fraction, (int, float)) and not isinstance(fraction, bool) \
+                and 0 <= fraction <= 1:
+            current = round(fraction * required)
+        elif campaign_units is not None:
+            current = min(campaign_units, required)
     return KickReward(
         id=str(_pick(data, "id", "reward_id", "uuid", default="")),
         name=_name_of(_pick(data, "name", "title", "reward", default="")) or "?",
-        required_minutes=_as_int(
-            _pick(data, "required_minutes", "required_units", "watch_minutes", "minutes",
-                  "required_watch_time")
-        ),
-        current_minutes=_as_int(
-            _pick(data, "current_minutes", "progress_minutes", "watched_minutes",
-                  "minutes_watched", "current_units")
-        ),
+        required_minutes=required,
+        current_minutes=current,
         claimed=bool(claimed_value),
         claimable=bool(_pick(data, "claimable", "can_claim", "is_claimable", default=False)),
         campaign_id=campaign_id,
@@ -364,22 +418,81 @@ def parse_campaigns(payload: Any) -> list[KickCampaign]:
         if not isinstance(item, dict):
             continue
         campaign_id = str(_pick(item, "id", "campaign_id", "uuid", default=""))
+        raw_units = _pick(item, "progress_units")
+        units = None if raw_units is None else _as_int(raw_units)
         rewards = [
-            parse_reward(reward, campaign_id)
+            parse_reward(reward, campaign_id, units)
             for reward in _as_list(
                 _pick(item, "rewards", "drops", "benefits", default=[]), "rewards"
             )
             if isinstance(reward, dict)
         ]
+        category = _pick(item, "category", "game")
+        if isinstance(category, dict):
+            game = _name_of(category)
+            game_slug = str(_pick(category, "slug", default=""))
+            game_id = _as_int(_pick(category, "id"))
+        else:
+            game, game_slug, game_id = _name_of(category), "", 0
+        connected = _pick(item, "user_app_connected", "connected", "is_connected")
+        channels = [
+            str(_pick(channel, "slug", "username", default=""))
+            for channel in _as_list(_pick(item, "channels", default=[]), "channels")
+            if isinstance(channel, dict)
+        ]
         campaigns.append(KickCampaign(
             id=campaign_id,
             name=_name_of(_pick(item, "name", "title", default="")) or "?",
-            game=_name_of(_pick(item, "game", "category", default="")),
+            game=game,
+            game_slug=game_slug,
+            game_id=game_id,
+            status=str(_pick(item, "status", default="")),
+            organization=_name_of(_pick(item, "organization")),
+            connect_url=str(_pick(item, "connect_url", "url", default="")),
+            connected=None if connected is None else bool(connected),
+            channels=[c for c in channels if c],
+            progress_units=units or 0,
             starts_at=_as_datetime(_pick(item, "starts_at", "start_at", "start_time", "start")),
             ends_at=_as_datetime(_pick(item, "ends_at", "end_at", "end_time", "end")),
             rewards=rewards,
         ))
     return campaigns
+
+
+def merge_progress(
+    campaigns: list[KickCampaign], progress: list[KickCampaign]
+) -> list[KickCampaign]:
+    """Copies the user's progress onto the campaign list (adding campaigns that were missing)."""
+    by_id = {campaign.id: campaign for campaign in campaigns}
+    for item in progress:
+        target = by_id.get(item.id)
+        if target is None:
+            campaigns.append(item)
+            by_id[item.id] = item
+            continue
+        target.progress_units = item.progress_units
+        if item.connected is not None:
+            target.connected = item.connected
+        rewards = {reward.id: reward for reward in target.rewards}
+        for reward in item.rewards:
+            known = rewards.get(reward.id)
+            if known is None:
+                target.rewards.append(reward)
+            else:
+                known.current_minutes = reward.current_minutes
+                known.claimed = reward.claimed
+                known.claimable = reward.claimable
+    return campaigns
+
+
+def sort_campaigns(campaigns: list[KickCampaign]) -> list[KickCampaign]:
+    """Active campaigns first (ending soonest first), then upcoming, then expired (newest first)."""
+    def key(campaign: KickCampaign) -> tuple[int, float]:
+        end = campaign.ends_at.timestamp() if campaign.ends_at else float("inf")
+        if campaign.expired:
+            return 2, -end
+        return (1 if campaign.upcoming else 0), end
+    return sorted(campaigns, key=key)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -470,7 +583,10 @@ class KickClient:
         if payload and not campaigns:
             keys = list(payload) if isinstance(payload, dict) else type(payload).__name__
             logger.warning(f"Kick: no campaigns could be parsed (top-level: {keys})")
-        return campaigns
+        if "progress" in self.endpoints.endpoints:
+            progress = parse_campaigns(await self._request(self.endpoints.get("progress")))
+            merge_progress(campaigns, progress)
+        return sort_campaigns(campaigns)
 
     async def claim(self, reward: KickReward) -> bool:
         payload = await self._request(

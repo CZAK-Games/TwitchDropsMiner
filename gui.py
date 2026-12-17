@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from tkinter.font import Font, nametofont
 from functools import partial, cached_property
 from datetime import datetime, timedelta, timezone
-from tkinter import Tk, ttk, StringVar, DoubleVar, IntVar, filedialog
+from tkinter import Tk, ttk, StringVar, DoubleVar, IntVar, BooleanVar, filedialog
 from typing import Any, Union, Tuple, TypedDict, NoReturn, Generic, TYPE_CHECKING
 
 import pystray
@@ -2101,6 +2101,8 @@ class KickTab:
         self._busy: bool = False
         self._task: asyncio.Task[None] | None = None
         self._rewards: dict[str, KickReward] = {}
+        self._campaigns: list[KickCampaign] = []
+        self._show_expired = BooleanVar(value=False)
         self._status = StringVar()
         master.columnconfigure(0, weight=1)
         master.rowconfigure(2, weight=1)
@@ -2110,7 +2112,7 @@ class KickTab:
         # buttons + status
         bar = ttk.Frame(master)
         bar.grid(column=0, row=1, sticky="ew", pady=(0, 6))
-        bar.columnconfigure(3, weight=1)
+        bar.columnconfigure(4, weight=1)
         self._import_button = ttk.Button(
             bar, text=_("gui", "kick", "import_cookies"), command=self._on_import
         )
@@ -2123,8 +2125,14 @@ class KickTab:
             bar, text=_("gui", "kick", "claim"), command=self._on_claim, state="disabled"
         )
         self._claim_button.grid(column=2, row=0, padx=(0, 8))
+        ttk.Checkbutton(
+            bar,
+            text=_("gui", "kick", "show_expired"),
+            variable=self._show_expired,
+            command=self._repopulate,
+        ).grid(column=3, row=0, padx=(0, 8))
         self._status_label = ttk.Label(bar, textvariable=self._status)
-        self._status_label.grid(column=3, row=0, sticky="w")
+        self._status_label.grid(column=4, row=0, sticky="w")
         # tree
         frame = ttk.Frame(master)
         frame.grid(column=0, row=2, sticky="nsew")
@@ -2219,10 +2227,14 @@ class KickTab:
             return
         finally:
             self._set_busy(False)
-        self._populate(campaigns)
-        self._set_status(
-            _("gui", "kick", "status_loaded").format(count=len(campaigns)), "green.TLabel"
-        )
+        shown = self._populate(campaigns)
+        if shown == 0 and campaigns:
+            message = _("gui", "kick", "status_none_active").format(count=len(campaigns))
+            self._set_status(message, "yellow.TLabel")
+        else:
+            self._set_status(
+                _("gui", "kick", "status_loaded").format(count=shown), "green.TLabel"
+            )
 
     def _on_claim(self) -> None:
         reward = self._selected_reward()
@@ -2253,6 +2265,8 @@ class KickTab:
             return _("gui", "kick", "state_expired")
         if campaign.upcoming:
             return _("gui", "kick", "state_upcoming")
+        if campaign.connected is False:
+            return _("gui", "kick", "state_not_linked")
         return _("gui", "kick", "state_active")
 
     def _reward_state(self, reward: KickReward) -> tuple[str, tuple[str, ...]]:
@@ -2262,10 +2276,16 @@ class KickTab:
             return _("gui", "kick", "state_ready"), ("ready",)
         return _("gui", "kick", "state_progress"), ()
 
-    def _populate(self, campaigns: list[KickCampaign]) -> None:
+    def _repopulate(self) -> None:
+        self._populate(self._campaigns)
+
+    def _populate(self, campaigns: list[KickCampaign]) -> int:
+        """Fills the tree and returns the number of the campaigns shown."""
+        self._campaigns = campaigns
+        visible = [c for c in campaigns if self._show_expired.get() or not c.expired]
         self._tree.delete(*self._tree.get_children())
         self._rewards.clear()
-        for ci, campaign in enumerate(campaigns):
+        for ci, campaign in enumerate(visible):
             parent = f"c{ci}"
             self._tree.insert(
                 "",
@@ -2293,6 +2313,7 @@ class KickTab:
                 )
                 self._rewards[iid] = reward
         self._update_buttons()
+        return len(visible)
 
 
 class HelpTab:

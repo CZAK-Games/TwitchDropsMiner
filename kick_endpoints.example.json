@@ -1,14 +1,7 @@
 {
-    "_comment": "Copy to kick_endpoints.json and fill in the URLs captured from kick.com in your browser's DevTools (Network tab). Only https://kick.com and its subdomains are allowed. {reward_id} and {campaign_id} are replaced in the URL and in string values of the JSON body.",
-    "campaigns": {
-        "method": "GET",
-        "url": "https://REPLACE.kick.com/path/to/drops/campaigns"
-    },
-    "claim": {
-        "method": "POST",
-        "url": "https://REPLACE.kick.com/path/to/drops/claim",
-        "json": {"reward_id": "{reward_id}", "campaign_id": "{campaign_id}"}
-    },
-    "bearer_cookie": null,
-    "headers": {}
+  "_comment": "Optional. Defaults already point to the real web.kick.com drops endpoints; override only if Kick changes them.",
+  "campaigns": {"method": "GET", "url": "https://web.kick.com/api/v1/drops/campaigns"},
+  "progress": {"method": "GET", "url": "https://web.kick.com/api/v1/drops/progress"},
+  "claim": null,
+  "bearer_cookie": "session_token"
 }
