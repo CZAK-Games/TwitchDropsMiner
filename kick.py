@@ -131,6 +131,66 @@ class KickCampaign:
         return not self.expired and not self.upcoming
 
 
+@dataclass
+class KickLiveChannel:
+    slug: str
+    title: str = ""
+    category: str = ""
+    category_id: int = 0
+
+    @property
+    def url(self) -> str:
+        return f"https://{KICK_DOMAIN}/{quote(self.slug, safe='')}"
+
+
+def category_url(campaign: KickCampaign) -> str:
+    """Public page listing the live streams of the campaign's category (opened in a browser)."""
+    if campaign.game_slug:
+        return f"https://{KICK_DOMAIN}/category/{quote(campaign.game_slug, safe='')}"
+    return f"https://{KICK_DOMAIN}/categories"
+
+
+def parse_livestream(payload: Any, slug: str) -> KickLiveChannel | None:
+    """None when the channel is offline (no livestream in the response)."""
+    data = _pick(payload, "data") if isinstance(payload, dict) else None
+    stream = _pick(data, "livestream") if isinstance(data, dict) else None
+    if not isinstance(stream, dict) or not stream:
+        return None
+    category = _pick(stream, "category")
+    return KickLiveChannel(
+        slug=slug,
+        title=str(_pick(stream, "title", "session_title", default="")),
+        category=_name_of(category),
+        category_id=_as_int(_pick(category, "id")) if isinstance(category, dict) else 0,
+    )
+
+
+@dataclass
+class KickEvent:
+    kind: str  # "new_campaign" | "reward_done"
+    campaign: KickCampaign
+    reward: KickReward | None = None
+
+
+def diff_campaigns(old: list[KickCampaign] | None, new: list[KickCampaign]) -> list[KickEvent]:
+    """What changed between two refreshes. No events for the very first load (old is None)."""
+    if old is None:
+        return []
+    old_by_id = {c.id: c for c in old}
+    events: list[KickEvent] = []
+    for campaign in new:
+        before = old_by_id.get(campaign.id)
+        if before is None:
+            if campaign.active:
+                events.append(KickEvent("new_campaign", campaign))
+            continue
+        done_before = {r.id for r in before.rewards if r.claimed or r.can_claim}
+        for reward in campaign.rewards:
+            if (reward.claimed or reward.can_claim) and reward.id not in done_before:
+                events.append(KickEvent("reward_done", campaign, reward))
+    return events
+
+
 # ---------------------------------------------------------------------------------------------
 # Cookies
 # ---------------------------------------------------------------------------------------------
@@ -587,6 +647,33 @@ class KickClient:
             progress = parse_campaigns(await self._request(self.endpoints.get("progress")))
             merge_progress(campaigns, progress)
         return sort_campaigns(campaigns)
+
+    async def fetch_live_channels(
+        self, campaign: KickCampaign, limit: int = 20
+    ) -> list[KickLiveChannel]:
+        """
+        Which of the channels a campaign is limited to are live right now.
+        Campaigns without a channel list (any channel in the category) return [] - use
+        category_url() for those.
+        """
+        live: list[KickLiveChannel] = []
+        for slug in campaign.channels[:limit]:
+            endpoint = KickEndpoint(
+                "GET", "https://web.kick.com/api/v1/channels/{slug}/livestream"
+            )
+            try:
+                payload = await self._request(endpoint, slug=slug)
+            except KickError as exc:
+                if exc.status == 404:  # offline / unknown channel
+                    continue
+                raise
+            channel = parse_livestream(payload, slug)
+            if channel is None:
+                continue
+            if campaign.game_id and channel.category_id and channel.category_id != campaign.game_id:
+                continue  # live, but not in the campaign's category
+            live.append(channel)
+        return live
 
     async def claim(self, reward: KickReward) -> bool:
         payload = await self._request(

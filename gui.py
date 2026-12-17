@@ -9,6 +9,7 @@ import asyncio
 import logging
 import plistlib
 import tkinter as tk
+import webbrowser
 from pathlib import Path
 from collections import abc
 from textwrap import dedent
@@ -35,7 +36,10 @@ if sys.platform == "darwin":
 
 from translate import _
 from cache import ImageCache
-from kick import KickClient, KickError, KickReward, KickCampaign, import_cookies_file
+from kick import (
+    KickClient, KickError, KickReward, KickCampaign, KickLiveChannel,
+    import_cookies_file, diff_campaigns, category_url,
+)
 from exceptions import MinerException, ExitRequest
 from utils import resource_path, set_root_icon, webopen, task_wrapper, Game, _T
 from constants import (
@@ -2102,6 +2106,10 @@ class KickTab:
         self._task: asyncio.Task[None] | None = None
         self._rewards: dict[str, KickReward] = {}
         self._campaigns: list[KickCampaign] = []
+        self._previous: list[KickCampaign] | None = None  # for change notifications
+        self._campaign_rows: dict[str, KickCampaign] = {}
+        self._auto_job: str | None = None
+        self._master = master
         self._show_expired = BooleanVar(value=False)
         self._status = StringVar()
         master.columnconfigure(0, weight=1)
@@ -2112,7 +2120,7 @@ class KickTab:
         # buttons + status
         bar = ttk.Frame(master)
         bar.grid(column=0, row=1, sticky="ew", pady=(0, 6))
-        bar.columnconfigure(4, weight=1)
+        bar.columnconfigure(5, weight=1)
         self._import_button = ttk.Button(
             bar, text=_("gui", "kick", "import_cookies"), command=self._on_import
         )
@@ -2125,14 +2133,19 @@ class KickTab:
             bar, text=_("gui", "kick", "claim"), command=self._on_claim, state="disabled"
         )
         self._claim_button.grid(column=2, row=0, padx=(0, 8))
+        self._watch_button = ttk.Button(
+            bar, text=_("gui", "kick", "open_stream"), command=self._on_open_stream,
+            state="disabled",
+        )
+        self._watch_button.grid(column=3, row=0, padx=(0, 8))
         ttk.Checkbutton(
             bar,
             text=_("gui", "kick", "show_expired"),
             variable=self._show_expired,
             command=self._repopulate,
-        ).grid(column=3, row=0, padx=(0, 8))
+        ).grid(column=4, row=0, padx=(0, 8))
         self._status_label = ttk.Label(bar, textvariable=self._status)
-        self._status_label.grid(column=4, row=0, sticky="w")
+        self._status_label.grid(column=5, row=0, sticky="w")
         # tree
         frame = ttk.Frame(master)
         frame.grid(column=0, row=2, sticky="nsew")
@@ -2178,7 +2191,17 @@ class KickTab:
         selection = self._tree.selection()
         return self._rewards.get(selection[0]) if selection else None
 
+    def _selected_campaign(self) -> KickCampaign | None:
+        selection = self._tree.selection()
+        if not selection:
+            return None
+        iid = selection[0]
+        return self._campaign_rows.get(iid.split("r")[0])
+
     def _update_buttons(self) -> None:
+        campaign = self._selected_campaign()
+        watchable = not self._busy and campaign is not None and not campaign.expired
+        self._watch_button.configure(state="normal" if watchable else "disabled")
         idle = "disabled" if self._busy else "normal"
         self._import_button.configure(state=idle)
         self._refresh_button.configure(state=idle)
@@ -2227,7 +2250,9 @@ class KickTab:
             return
         finally:
             self._set_busy(False)
+        self._notify_changes(campaigns)
         shown = self._populate(campaigns)
+        self._schedule_auto_refresh()
         if shown == 0 and campaigns:
             message = _("gui", "kick", "status_none_active").format(count=len(campaigns))
             self._set_status(message, "yellow.TLabel")
@@ -2235,6 +2260,89 @@ class KickTab:
             self._set_status(
                 _("gui", "kick", "status_loaded").format(count=shown), "green.TLabel"
             )
+
+    # --- notifications, auto refresh, watching ---------------------------------------------
+    AUTO_REFRESH_MS = 10 * 60 * 1000
+
+    def _notify_changes(self, campaigns: list[KickCampaign]) -> None:
+        events = diff_campaigns(self._previous, campaigns)
+        self._previous = campaigns
+        for event in events:
+            if event.kind == "new_campaign":
+                text = _("gui", "kick", "new_campaign").format(
+                    campaign=event.campaign.name, game=event.campaign.game
+                )
+            else:
+                assert event.reward is not None
+                text = _("gui", "kick", "reward_done").format(
+                    reward=event.reward.name, campaign=event.campaign.name
+                )
+            self._manager.print(text)
+            try:
+                self._manager.tray.notify(text, "Kick drops")
+            except Exception:  # noqa: BLE001 - notifications are best effort
+                pass
+
+    def _schedule_auto_refresh(self) -> None:
+        if self._auto_job is not None:
+            try:
+                self._master.after_cancel(self._auto_job)
+            except Exception:  # noqa: BLE001
+                pass
+        self._auto_job = self._master.after(self.AUTO_REFRESH_MS, self._auto_refresh)
+
+    def _auto_refresh(self) -> None:
+        self._auto_job = None
+        if self._busy:
+            self._schedule_auto_refresh()
+        else:
+            self.refresh()
+
+    def _on_open_stream(self) -> None:
+        campaign = self._selected_campaign()
+        if self._busy or campaign is None or campaign.expired:
+            return
+        self._task = asyncio.create_task(self._open_stream(campaign))
+
+    async def _open_stream(self, campaign: KickCampaign) -> None:
+        if not campaign.channels:
+            # any channel in the category counts: let the user pick one on Kick itself
+            webbrowser.open(category_url(campaign))
+            return
+        self._set_busy(True)
+        self._set_status(_("gui", "kick", "live_checking"))
+        try:
+            live = await self._client.fetch_live_channels(campaign)
+        except KickError as exc:
+            self._set_status(_("gui", "kick", "status_error").format(error=exc), "red.TLabel")
+            return
+        finally:
+            self._set_busy(False)
+        if not live:
+            self._set_status(_("gui", "kick", "live_none"), "yellow.TLabel")
+            return
+        self._set_status(_("gui", "kick", "live_found").format(count=len(live)), "green.TLabel")
+        if len(live) == 1:
+            webbrowser.open(live[0].url)
+        else:
+            self._choose_live_channel(live)
+
+    def _choose_live_channel(self, live: list[KickLiveChannel]) -> None:
+        window = tk.Toplevel(self._master)
+        window.title(_("gui", "kick", "live_title"))
+        box = tk.Listbox(window, width=60, height=min(len(live), 12), activestyle="dotbox")
+        for channel in live:
+            box.insert("end", f"{channel.slug}  -  {channel.title}"[:80])
+        box.pack(fill="both", expand=True, padx=6, pady=6)
+
+        def open_selected(_event: object = None) -> None:
+            selection = box.curselection()
+            if selection:
+                webbrowser.open(live[selection[0]].url)
+
+        box.bind("<Double-Button-1>", open_selected)
+        box.bind("<Return>", open_selected)
+        box.selection_set(0)
 
     def _on_claim(self) -> None:
         reward = self._selected_reward()
@@ -2285,8 +2393,10 @@ class KickTab:
         visible = [c for c in campaigns if self._show_expired.get() or not c.expired]
         self._tree.delete(*self._tree.get_children())
         self._rewards.clear()
+        self._campaign_rows.clear()
         for ci, campaign in enumerate(visible):
             parent = f"c{ci}"
+            self._campaign_rows[parent] = campaign
             self._tree.insert(
                 "",
                 "end",

@@ -86,6 +86,13 @@ class GUIKick(TypedDict):
     state_upcoming: str
     state_not_linked: str
     show_expired: str
+    open_stream: str
+    live_checking: str
+    live_none: str
+    live_found: str
+    live_title: str
+    new_campaign: str
+    reward_done: str
     status_none_active: str
     state_expired: str
     status_no_cookies: str
@@ -353,6 +360,13 @@ default_translation: Translation = {
             "state_upcoming": "Upcoming",
             "state_not_linked": "Account not linked",
             "show_expired": "Show expired",
+            "open_stream": "Open stream",
+            "live_checking": "Checking live channels...",
+            "live_none": "None of the campaign's channels is live right now.",
+            "live_found": "{count} live channel(s) - opening.",
+            "live_title": "Live channels",
+            "new_campaign": "New Kick campaign: {campaign} ({game})",
+            "reward_done": "Kick reward completed: {reward} ({campaign})",
             "status_none_active": "No active campaigns ({count} expired).",
             "state_expired": "Expired",
             "status_no_cookies": "No Kick cookies yet - use \"Import cookies...\".",
