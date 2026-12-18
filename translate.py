@@ -86,6 +86,9 @@ class GUIKick(TypedDict):
     state_upcoming: str
     state_not_linked: str
     state_done: str
+    login_browser: str
+    status_browser_waiting: str
+    login_ok: str
     show_expired: str
     open_stream: str
     live_checking: str
@@ -361,6 +364,9 @@ default_translation: Translation = {
             "state_upcoming": "Upcoming",
             "state_not_linked": "Account not linked",
             "state_done": "Completed (granted automatically)",
+            "login_browser": "Log in via browser",
+            "status_browser_waiting": "A browser window opened - log in to Kick there...",
+            "login_ok": "Logged in to Kick, saved {count} cookies.",
             "show_expired": "Show expired",
             "open_stream": "Open stream",
             "live_checking": "Checking live channels...",

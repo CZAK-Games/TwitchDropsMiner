@@ -38,7 +38,7 @@ from translate import _
 from cache import ImageCache
 from kick import (
     KickClient, KickError, KickReward, KickCampaign, KickLiveChannel,
-    import_cookies_file, diff_campaigns, category_url,
+    import_cookies_file, diff_campaigns, category_url, browser_login,
 )
 from exceptions import MinerException, ExitRequest
 from utils import resource_path, set_root_icon, webopen, task_wrapper, Game, _T
@@ -2120,7 +2120,7 @@ class KickTab:
         # buttons + status
         bar = ttk.Frame(master)
         bar.grid(column=0, row=1, sticky="ew", pady=(0, 6))
-        bar.columnconfigure(5, weight=1)
+        bar.columnconfigure(6, weight=1)
         self._import_button = ttk.Button(
             bar, text=_("gui", "kick", "import_cookies"), command=self._on_import
         )
@@ -2128,24 +2128,28 @@ class KickTab:
         self._refresh_button = ttk.Button(
             bar, text=_("gui", "kick", "refresh"), command=self.refresh
         )
-        self._refresh_button.grid(column=1, row=0, padx=(0, 4))
+        self._refresh_button.grid(column=2, row=0, padx=(0, 4))
+        self._login_button = ttk.Button(
+            bar, text=_("gui", "kick", "login_browser"), command=self._on_browser_login
+        )
+        self._login_button.grid(column=1, row=0, padx=(0, 4))
         self._claim_button = ttk.Button(
             bar, text=_("gui", "kick", "claim"), command=self._on_claim, state="disabled"
         )
-        self._claim_button.grid(column=2, row=0, padx=(0, 8))
+        self._claim_button.grid(column=3, row=0, padx=(0, 8))
         self._watch_button = ttk.Button(
             bar, text=_("gui", "kick", "open_stream"), command=self._on_open_stream,
             state="disabled",
         )
-        self._watch_button.grid(column=3, row=0, padx=(0, 8))
+        self._watch_button.grid(column=4, row=0, padx=(0, 8))
         ttk.Checkbutton(
             bar,
             text=_("gui", "kick", "show_expired"),
             variable=self._show_expired,
             command=self._repopulate,
-        ).grid(column=4, row=0, padx=(0, 8))
+        ).grid(column=5, row=0, padx=(0, 8))
         self._status_label = ttk.Label(bar, textvariable=self._status)
-        self._status_label.grid(column=5, row=0, sticky="w")
+        self._status_label.grid(column=6, row=0, sticky="w")
         # tree
         frame = ttk.Frame(master)
         frame.grid(column=0, row=2, sticky="nsew")
@@ -2211,6 +2215,7 @@ class KickTab:
         self._watch_button.configure(state="normal" if watchable else "disabled")
         idle = "disabled" if self._busy else "normal"
         self._import_button.configure(state=idle)
+        self._login_button.configure(state=idle)
         self._refresh_button.configure(state=idle)
         reward = self._selected_reward()
         can_claim = (
@@ -2239,6 +2244,26 @@ class KickTab:
             self._set_status(_("gui", "kick", "status_error").format(error=exc), "red.TLabel")
             return
         self._manager.print(_("gui", "kick", "cookies_imported").format(count=count))
+        self.refresh()
+
+    def _on_browser_login(self) -> None:
+        if self._busy:
+            return
+        self._task = asyncio.create_task(self._browser_login())
+
+    async def _browser_login(self) -> None:
+        self._set_busy(True)
+        self._set_status(_("gui", "kick", "status_browser_waiting"), "yellow.TLabel")
+        self._manager.print(_("gui", "kick", "status_browser_waiting"))
+        proxy = str(self._manager._twitch.settings.proxy)
+        try:
+            count = await browser_login(proxy=proxy or None)
+        except KickError as exc:
+            self._set_status(_("gui", "kick", "status_error").format(error=exc), "red.TLabel")
+            return
+        finally:
+            self._set_busy(False)
+        self._manager.print(_("gui", "kick", "login_ok").format(count=count))
         self.refresh()
 
     def refresh(self) -> None:

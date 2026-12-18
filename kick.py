@@ -29,6 +29,7 @@ import logging
 import os
 import re
 import shutil
+import asyncio
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -285,6 +286,108 @@ def import_cookies_file(source: Path, destination: Path = KICK_COOKIES_PATH) -> 
     except OSError:
         pass
     return len(cookies)
+
+
+def cookies_to_netscape(cookies: list[Any]) -> tuple[str, int]:
+    """
+    Converts the browser's cookie objects (anything with name/value/domain/path/secure/expires
+    attributes, e.g. zendriver's) into a Netscape cookies.txt, keeping only kick.com cookies.
+    Returns (text, number of cookies).
+    """
+    lines = ["# Netscape HTTP Cookie File"]
+    count = 0
+    for cookie in cookies:
+        domain = str(getattr(cookie, "domain", "") or "")
+        name = str(getattr(cookie, "name", "") or "")
+        value = str(getattr(cookie, "value", "") or "")
+        if not name or not _host_is_kick(domain.lstrip(".")):
+            continue
+        if any(ch in name + value + domain for ch in "\t\r\n"):
+            continue
+        expires = getattr(cookie, "expires", None)
+        try:
+            expires_int = int(expires) if expires and expires > 0 else 0
+        except (TypeError, ValueError):
+            expires_int = 0
+        lines.append("\t".join((
+            domain,
+            "TRUE" if domain.startswith(".") else "FALSE",
+            str(getattr(cookie, "path", "") or "/"),
+            "TRUE" if getattr(cookie, "secure", False) else "FALSE",
+            str(expires_int),
+            name,
+            value,
+        )))
+        count += 1
+    return "\n".join(lines) + "\n", count
+
+
+async def _start_browser() -> Any:
+    import zendriver  # imported lazily: only needed for the browser login
+
+    return await zendriver.start()
+
+
+async def browser_login(
+    timeout: float = 600.0,
+    destination: Path = KICK_COOKIES_PATH,
+    proxy: str | None = None,
+    poll_interval: float = 2.0,
+) -> int:
+    """
+    Opens a real browser window on kick.com and waits until the user has logged in (the password
+    is typed only into Kick's own page). Once the session is verified against the drops API, the
+    kick.com cookies are saved to `destination` and the browser is closed.
+    Returns the number of the saved cookies.
+    """
+    try:
+        browser = await _start_browser()
+    except FileNotFoundError:
+        raise KickError(
+            "No Chrome/Chromium browser found - install one, or import a cookies file instead"
+        ) from None
+    except ImportError:
+        raise KickError("The 'zendriver' package is not installed") from None
+    try:
+        await browser.get(f"https://{KICK_DOMAIN}/")
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        seen_session = ""
+        while loop.time() < deadline:
+            if not await browser.test_connection():
+                raise KickError("The browser window was closed before the login finished")
+            try:
+                raw = await browser.cookies.get_all()
+            except Exception:  # noqa: BLE001 - the page may be navigating; just retry
+                raw = []
+            text, count = cookies_to_netscape(list(raw))
+            cookies = parse_netscape_cookies(text)
+            token = cookies.get(DEFAULT_BEARER_COOKIE, "")
+            if token and token != seen_session:
+                seen_session = token
+                # verify that the session really is a logged-in one
+                client = KickClient(proxy=proxy)
+                client.cookies = cookies
+                try:
+                    await client._request(client.endpoints.get("progress"))
+                except KickError as exc:
+                    if exc.status not in (401, 403, 419, None):
+                        raise
+                else:
+                    destination.write_text(text, encoding="utf8")
+                    try:
+                        os.chmod(destination, 0o600)
+                    except OSError:
+                        pass
+                    return count
+                seen_session = ""  # anonymous/invalid session - keep waiting
+            await asyncio.sleep(poll_interval)
+        raise KickError("Timed out waiting for the login")
+    finally:
+        try:
+            await browser.stop()
+        except Exception:  # noqa: BLE001
+            pass
 
 
 # ---------------------------------------------------------------------------------------------
