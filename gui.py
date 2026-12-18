@@ -2191,6 +2191,11 @@ class KickTab:
         selection = self._tree.selection()
         return self._rewards.get(selection[0]) if selection else None
 
+    @property
+    def _claim_available(self) -> bool:
+        # Kick grants rewards automatically; there is no known claim endpoint by default
+        return "claim" in self._client.endpoints.endpoints
+
     def _selected_campaign(self) -> KickCampaign | None:
         selection = self._tree.selection()
         if not selection:
@@ -2206,7 +2211,9 @@ class KickTab:
         self._import_button.configure(state=idle)
         self._refresh_button.configure(state=idle)
         reward = self._selected_reward()
-        can_claim = not self._busy and reward is not None and reward.can_claim
+        can_claim = (
+            not self._busy and reward is not None and reward.can_claim and self._claim_available
+        )
         self._claim_button.configure(state="normal" if can_claim else "disabled")
 
     def _set_busy(self, busy: bool) -> None:
@@ -2346,7 +2353,7 @@ class KickTab:
 
     def _on_claim(self) -> None:
         reward = self._selected_reward()
-        if self._busy or reward is None or not reward.can_claim:
+        if self._busy or reward is None or not reward.can_claim or not self._claim_available:
             return
         self._task = asyncio.create_task(self._claim(reward))
 
@@ -2381,6 +2388,8 @@ class KickTab:
         if reward.claimed:
             return _("gui", "kick", "state_claimed"), ("muted",)
         if reward.can_claim:
+            if not self._claim_available:
+                return _("gui", "kick", "state_done"), ("ready",)
             return _("gui", "kick", "state_ready"), ("ready",)
         return _("gui", "kick", "state_progress"), ()
 

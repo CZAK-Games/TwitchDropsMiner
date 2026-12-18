@@ -68,6 +68,7 @@
             "state_active": "Aktywna",
             "state_upcoming": "Nadchodząca",
             "state_not_linked": "Konto niepołączone",
+            "state_done": "Ukończone (przyznawane automatycznie)",
             "show_expired": "Pokaż zakończone",
             "open_stream": "Otwórz stream",
             "live_checking": "Sprawdzam kanały na żywo...",

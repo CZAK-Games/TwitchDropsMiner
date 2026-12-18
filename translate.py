@@ -85,6 +85,7 @@ class GUIKick(TypedDict):
     state_active: str
     state_upcoming: str
     state_not_linked: str
+    state_done: str
     show_expired: str
     open_stream: str
     live_checking: str
@@ -359,6 +360,7 @@ default_translation: Translation = {
             "state_active": "Active",
             "state_upcoming": "Upcoming",
             "state_not_linked": "Account not linked",
+            "state_done": "Completed (granted automatically)",
             "show_expired": "Show expired",
             "open_stream": "Open stream",
             "live_checking": "Checking live channels...",
