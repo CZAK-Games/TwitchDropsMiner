@@ -2169,8 +2169,10 @@ class KickTab:
         self._tree.grid(column=0, row=0, sticky="nsew")
         yscroll.grid(column=1, row=0, sticky="ns")
         self._tree.bind("<<TreeviewSelect>>", lambda e: self._update_buttons())
-        # initial status - purely local checks, no network
-        self._show_setup_status()
+        # initial status - purely local checks; with saved cookies, load the campaigns shortly
+        # after the start (once the GUI is up), so the user doesn't have to re-import anything
+        if self._show_setup_status():
+            self._auto_job = master.after(1500, self._auto_refresh)
 
     # --- status helpers ---------------------------------------------------------------------
     def _set_status(self, text: str, style: str = "TLabel") -> None:
