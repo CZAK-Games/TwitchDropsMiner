@@ -1,4 +1,7 @@
-# Twitch Drops Miner
+# Twitch Drops Miner with Kick support
+
+> Fork of [DevilXD/TwitchDropsMiner](https://github.com/DevilXD/TwitchDropsMiner) (MIT licence). The Twitch part is unchanged. The added **Kick** tab shows Kick.com drops campaigns and your progress, logs in through a browser window (or an imported cookies file), opens live streams of a campaign, and notifies about new campaigns and finished rewards. It does **not** farm Kick watch time automatically - Kick drops are earned by actually watching a stream in your browser, logged in to the same account. Unofficial: it uses Kick's web API, which may change.
+
 
 This application allows you to AFK mine timed Twitch drops, without having to worry about switching channels when the one you were watching goes offline, claiming the drops, or even receiving the stream data itself. This helps you save on bandwidth and hassle.
 
